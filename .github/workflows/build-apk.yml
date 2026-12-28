@@ -1,0 +1,110 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/build-apk.yml']
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v5
+        with: {gradle-version: '8.7'}
+      - name: Buat proyek Android
+        run: |
+          mkdir -p apk/app/src/main/java/com/kiranacantik/elasticjam apk/app/src/main/res/mipmap-xxxhdpi
+          cp icon-512.png apk/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+          REPO="${GITHUB_REPOSITORY#*/}"
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          URL="https://$OWNER.github.io/$REPO/"
+          if [ "${REPO,,}" = "$OWNER.github.io" ]; then URL="https://$OWNER.github.io/"; fi
+          cd apk
+          cat > settings.gradle <<'X'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          X
+          cat > build.gradle <<'X'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          X
+          cat > app/build.gradle <<X
+          plugins { id 'com.android.application' }
+          android {
+            namespace 'com.kiranacantik.elasticjam'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.kiranacantik.elasticjam'
+              minSdk 24
+              targetSdk 34
+              versionCode $GITHUB_RUN_NUMBER
+              versionName '1.$GITHUB_RUN_NUMBER'
+              buildConfigField 'String', 'URL', '"$URL"'
+            }
+            buildFeatures { buildConfig true }
+          }
+          X
+          cat > app/src/main/AndroidManifest.xml <<'X'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <uses-permission android:name="android.permission.VIBRATE"/>
+            <application android:label="Kirana Elastic Jam" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          X
+          cat > app/src/main/java/com/kiranacantik/elasticjam/MainActivity.java <<'X'
+          package com.kiranacantik.elasticjam;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.speech.tts.TextToSpeech;
+          import android.webkit.*;
+          import java.util.Locale;
+          public class MainActivity extends Activity {
+            WebView w; TextToSpeech tts;
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              tts = new TextToSpeech(this, s -> { if (s == TextToSpeech.SUCCESS) { tts.setLanguage(new Locale("id", "ID")); tts.setPitch(1.5f); } });
+              w = new WebView(this); setContentView(w);
+              WebSettings s = w.getSettings();
+              s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true); s.setMediaPlaybackRequiresUserGesture(false);
+              w.addJavascriptInterface(this, "Android");
+              w.setWebChromeClient(new WebChromeClient() {
+                public void onPermissionRequest(PermissionRequest r) {
+                  if (checkSelfPermission("android.permission.RECORD_AUDIO") == 0) r.grant(r.getResources());
+                  else { requestPermissions(new String[]{"android.permission.RECORD_AUDIO"}, 1); r.deny(); }
+                }
+              });
+              w.setWebViewClient(new WebViewClient() {
+                public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                  if (r.getUrl().toString().startsWith(BuildConfig.URL)) return false;
+                  try { startActivity(new Intent(Intent.ACTION_VIEW, r.getUrl())); } catch (Exception e) {}
+                  return true;
+                }
+              });
+              w.loadUrl(BuildConfig.URL);
+            }
+            @JavascriptInterface public void speak(String t) { tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "k"); }
+            @JavascriptInterface public void share(String t) {
+              startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, t), "Bagikan"));
+            }
+            protected void onPause() { super.onPause(); w.onPause(); }
+            protected void onResume() { super.onResume(); w.onResume(); }
+            protected void onDestroy() { tts.shutdown(); super.onDestroy(); }
+          }
+          X
+          gradle assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../KiranaElasticJam.apk
+      - name: Terbitkan APK di Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "apk-$GITHUB_RUN_NUMBER" KiranaElasticJam.apk --title "APK $GITHUB_RUN_NUMBER" --notes "Unduh KiranaElasticJam.apk lalu pasang di HP."
